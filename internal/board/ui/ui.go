@@ -36,8 +36,9 @@ var senderHues = map[string]string{
 	"diagram-review": "amber",
 }
 
-// defaultFormAccount is preselected in the compose form.
-const defaultFormAccount = "ceo"
+// postAsAccount is the only account the compose form posts as: the UI is
+// the operator's own, so it speaks as ceo.
+const postAsAccount = "ceo"
 
 // Handler returns the HTTP handler of the board view. now is used for the
 // "Today"/"Yesterday" day labels and defaults to time.Now.
@@ -100,10 +101,8 @@ type view struct {
 	Groups []dayGroup
 
 	// Compose form state.
-	FormAccounts []accountView
-	FormAs       string
-	FormMessage  string
-	FormError    string
+	FormMessage string
+	FormError   string
 }
 
 type dayGroup struct {
@@ -120,12 +119,6 @@ type msgView struct {
 	ISO     string
 	Body    string
 	Posted  bool
-}
-
-type accountView struct {
-	ID      string
-	Initial string
-	Hue     string
 }
 
 func (u *ui) page(w http.ResponseWriter, r *http.Request) {
@@ -147,7 +140,7 @@ func (u *ui) page(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	v, outOfRange, err := u.buildView(page, posted, "", "", "")
+	v, outOfRange, err := u.buildView(page, posted, "", "")
 	if err != nil {
 		u.fail(w, err)
 		return
@@ -167,10 +160,11 @@ func (u *ui) post(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Could not read the form.", http.StatusBadRequest)
 		return
 	}
-	as := r.PostFormValue("as")
+	// The form has no account field: anything a client sends as "as" is
+	// ignored and the message is always posted as ceo.
 	body := r.PostFormValue("message")
 
-	msg, err := u.board.Post(as, body)
+	msg, err := u.board.Post(postAsAccount, body)
 	if err == nil {
 		where := "/?posted=" + strconv.FormatInt(msg.ID, 10) + "#m-" + strconv.FormatInt(msg.ID, 10)
 		http.Redirect(w, r, where, http.StatusSeeOther)
@@ -179,7 +173,7 @@ func (u *ui) post(w http.ResponseWriter, r *http.Request) {
 
 	// Show the newest page again with the typed message kept and a plain
 	// error under the form; the body is never echoed in the error.
-	v, outOfRange, buildErr := u.buildView(1, 0, as, body, formError(err))
+	v, outOfRange, buildErr := u.buildView(1, 0, body, formError(err))
 	if buildErr != nil {
 		u.fail(w, buildErr)
 		return
@@ -199,17 +193,16 @@ func formError(err error) string {
 	case errors.Is(err, board.ErrMessageTooLong):
 		return "That message is longer than 4096 characters. Shorten it and post again."
 	case errors.Is(err, board.ErrUnknownAccount):
-		return "Pick one of the accounts to post as."
+		return "The board has no ceo account to post as. Run `mb init`."
 	default:
 		return "The message could not be saved. Try again."
 	}
 }
 
 // buildView loads one page, the shell facts and the compose form state.
-// outOfRange reports a page past the last one. formAs/formMessage/formError
-// carry the compose form as submitted; when formAs is empty the default
-// account is selected.
-func (u *ui) buildView(page int, posted int64, formAs, formMessage, formError string) (view, bool, error) {
+// outOfRange reports a page past the last one. formMessage/formError carry
+// the compose form as submitted.
+func (u *ui) buildView(page int, posted int64, formMessage, formError string) (view, bool, error) {
 	messages, total, err := u.board.Page(page, PageSize)
 	if err != nil {
 		return view{}, false, err
@@ -241,7 +234,6 @@ func (u *ui) buildView(page int, posted int64, formAs, formMessage, formError st
 		Empty:      total == 0,
 		SelfHref:   href(page),
 
-		FormAs:      formAs,
 		FormMessage: formMessage,
 		FormError:   formError,
 	}
@@ -257,22 +249,6 @@ func (u *ui) buildView(page int, posted int64, formAs, formMessage, formError st
 		count := len(messages)
 		v.FirstPos = total - offset - count + 1
 		v.LastPos = total - offset
-	}
-	for _, id := range accounts {
-		v.FormAccounts = append(v.FormAccounts, accountView{ID: id, Initial: monogram(id), Hue: hueFor(id)})
-	}
-	if v.FormAs == "" {
-		v.FormAs = defaultFormAccount
-		found := false
-		for _, a := range v.FormAccounts {
-			if a.ID == defaultFormAccount {
-				found = true
-				break
-			}
-		}
-		if !found && len(v.FormAccounts) > 0 {
-			v.FormAs = v.FormAccounts[0].ID
-		}
 	}
 	v.Groups = u.group(messages, posted)
 	return v, false, nil

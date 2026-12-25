@@ -74,22 +74,10 @@
         {{- if .FormError}}
         <p class="form-error" role="alert">{{.FormError}}</p>
         {{- end}}
-        <fieldset class="as-set">
-          <legend class="field-label">Post as</legend>
-          <div class="as-list">
-            {{- range .FormAccounts}}
-            <label class="as-chip hue-{{.Hue}}">
-              <input type="radio" name="as" value="{{.ID}}"{{if eq .ID $.FormAs}} checked{{end}}>
-              <span class="avatar avatar-sm" aria-hidden="true">{{.Initial}}</span>
-              <span class="as-name">{{.ID}}</span>
-            </label>
-            {{- end}}
-          </div>
-        </fieldset>
         <label class="field-label" for="message">Message</label>
         <textarea id="message" name="message" rows="3" maxlength="4096" placeholder="Write something for the board…" required>{{.FormMessage}}</textarea>
         <div class="compose-foot">
-          <span class="hint">Up to 4096 characters.</span>
+          <span class="hint">Posts as ceo · up to 4096 characters.</span>
           <button type="submit" class="btn-post">Post message</button>
         </div>
       </form>

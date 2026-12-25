@@ -497,67 +497,6 @@ h1 {
   color: var(--text);
 }
 
-.as-set {
-  min-width: 0;
-  margin: 0 0 14px;
-  padding: 0;
-  border: 0;
-}
-
-.as-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.as-chip {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  height: 36px;
-  padding: 0 14px 0 5px;
-  border: 2px solid transparent;
-  border-radius: 999px;
-  background: var(--tint);
-  color: var(--hue-ink);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: border-color 0.12s ease;
-}
-
-.as-chip input {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: 0;
-  opacity: 0;
-}
-
-.as-chip:hover {
-  border-color: var(--hue);
-}
-
-.as-chip:has(input:checked) {
-  border-color: var(--hue);
-}
-
-.as-chip:has(input:focus-visible) {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-
-.avatar-sm {
-  width: 26px;
-  height: 26px;
-  font-size: 11px;
-}
-
-.as-name {
-  white-space: nowrap;
-}
-
 #message {
   display: block;
   width: 100%;
@@ -607,6 +546,7 @@ h1 {
   font: inherit;
   font-size: 14px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color 0.12s ease, transform 0.06s ease;
 }
@@ -635,18 +575,12 @@ h1 {
     padding: 14px;
   }
 
-  .as-chip {
-    height: 44px;
-    padding: 0 14px 0 6px;
-    font-size: 14px;
-  }
-
-  .avatar-sm {
-    width: 28px;
-    height: 28px;
+  .compose-foot {
+    gap: 10px;
   }
 
   .btn-post {
+    flex: none;
     height: 44px;
     padding: 0 18px;
   }
@@ -657,7 +591,6 @@ h1 {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .as-chip,
   .btn-post {
     transition: none;
   }

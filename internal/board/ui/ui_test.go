@@ -271,16 +271,19 @@ func TestComposeFormIsOnThePage(t *testing.T) {
 	body := get(t, h, "/").Body.String()
 	for _, want := range []string{
 		`<form method="post" action="/messages">`,
-		`name="as" value="ceo" checked`,
-		`name="as" value="manager"`,
-		`name="as" value="doc-review"`,
-		`name="as" value="diagram-review"`,
 		`<textarea id="message" name="message"`,
 		`<button type="submit" class="btn-post">Post message</button>`,
+		"Posts as ceo",
 		"Write the first message below",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("empty board page missing %q", want)
+		}
+	}
+	// There is no account picker: the form has no "as" field at all.
+	for _, unwanted := range []string{`name="as"`, `type="radio"`, "Post as"} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("page should not contain %q (the form only posts as ceo)", unwanted)
 		}
 	}
 
@@ -296,6 +299,7 @@ func TestPostSavesAndRedirectsToTheNewMessage(t *testing.T) {
 	b := newSeeded(t, 2)
 	h := handlerFor(t, b, time.Now())
 
+	// Even if a client sends an "as" field, the message is posted as ceo.
 	rec := postForm(t, h, map[string]string{"as": "manager", "message": "ship it"})
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("POST status = %d, want 303 (body %q)", rec.Code, rec.Body.String())
@@ -305,10 +309,14 @@ func TestPostSavesAndRedirectsToTheNewMessage(t *testing.T) {
 	}
 
 	body := get(t, h, "/?posted=3").Body.String()
-	for _, want := range []string{`id="m-3"`, `class="msg hue-blue is-posted"`, "manager", "ship it"} {
+	for _, want := range []string{`id="m-3"`, `class="msg hue-raspberry is-posted"`, `<span class="who">ceo</span>`, "ship it"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("after posting, page missing %q", want)
 		}
+	}
+	last, err := b.Last(1)
+	if err != nil || last[0].Sender != "ceo" {
+		t.Fatalf("stored sender = %+v, want ceo", last)
 	}
 	if strings.Count(body, "is-posted") != 1 {
 		t.Errorf("only the just-posted message should be ringed, got %d", strings.Count(body, "is-posted"))
@@ -323,7 +331,7 @@ func TestPostErrorStatesKeepTheMessage(t *testing.T) {
 	h := handlerFor(t, b, time.Now())
 
 	t.Run("empty message", func(t *testing.T) {
-		rec := postForm(t, h, map[string]string{"as": "ceo", "message": "   "})
+		rec := postForm(t, h, map[string]string{"message": "   "})
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("status = %d, want 400", rec.Code)
 		}
@@ -335,19 +343,9 @@ func TestPostErrorStatesKeepTheMessage(t *testing.T) {
 		}
 	})
 
-	t.Run("unknown account", func(t *testing.T) {
-		rec := postForm(t, h, map[string]string{"as": "nobody", "message": "hi"})
-		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("status = %d, want 400", rec.Code)
-		}
-		if !strings.Contains(rec.Body.String(), "Pick one of the accounts") {
-			t.Errorf("error page missing the account message")
-		}
-	})
-
-	t.Run("too long keeps the draft, the account and says why", func(t *testing.T) {
+	t.Run("too long keeps the draft and says why", func(t *testing.T) {
 		long := strings.Repeat("x", 4096) + " tail"
-		rec := postForm(t, h, map[string]string{"as": "doc-review", "message": long})
+		rec := postForm(t, h, map[string]string{"message": long})
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("status = %d, want 400", rec.Code)
 		}
@@ -357,9 +355,6 @@ func TestPostErrorStatesKeepTheMessage(t *testing.T) {
 		}
 		if !strings.Contains(body, " tail</textarea>") {
 			t.Errorf("the typed message should be kept in the textarea")
-		}
-		if !strings.Contains(body, `value="doc-review" checked`) {
-			t.Errorf("the chosen account should stay selected")
 		}
 	})
 
@@ -371,7 +366,7 @@ func TestPostErrorStatesKeepTheMessage(t *testing.T) {
 func TestPostFromOlderPageGoesToNewest(t *testing.T) {
 	b := newSeeded(t, 60) // 2 pages
 	h := handlerFor(t, b, time.Now())
-	rec := postForm(t, h, map[string]string{"as": "ceo", "message": "from page two"})
+	rec := postForm(t, h, map[string]string{"message": "from page two"})
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("status = %d, want 303", rec.Code)
 	}
@@ -383,7 +378,7 @@ func TestPostFromOlderPageGoesToNewest(t *testing.T) {
 func TestPostedPayloadIsEscaped(t *testing.T) {
 	b := newSeeded(t, 0)
 	h := handlerFor(t, b, time.Now())
-	rec := postForm(t, h, map[string]string{"as": "ceo", "message": `<img src=x onerror=alert(1)> & "quoted"`})
+	rec := postForm(t, h, map[string]string{"message": `<img src=x onerror=alert(1)> & "quoted"`})
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("status = %d, want 303", rec.Code)
 	}

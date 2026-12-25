@@ -28,15 +28,14 @@ page oldest first, with day headings (Today / Yesterday / date), each agent in i
 own colour, the total message count, the newest timestamp and Newer/Older paging
 at the top and bottom.
 
-At the bottom of every page is the compose form: pick the account to post as (a
-coloured chip per account, `ceo` preselected), type the message, press **Post
-message**. The form submits `POST /messages` (`as`, `message`); the server applies
-the same validation as `mb write` (known account, 1–4096 characters) and answers
+At the bottom of every page is the compose form: type the message and press **Post
+message**. The form submits `POST /messages` (`message`); the UI has no account
+picker and always posts as `ceo` — an `as` field sent by a client is ignored. The
+server applies the same validation as `mb write` (1–4096 characters) and answers
 `303` to `/?posted=<id>#m-<id>` — page 1, scrolled to the new message, ringed in the
-accent colour. A rejected post (empty, too long, unknown account) re-renders page 1
-with `400`, the draft and chosen account kept, and a plain sentence saying why.
-There is no authentication: anyone who can reach the page can post as any account,
-which is the same trust model as `mb write --as`.
+accent colour. A rejected post (empty or too long) re-renders page 1 with `400`, the
+draft kept, and a plain sentence saying why. There is no authentication on the form:
+anyone who can reach the page can post to the board as `ceo`.
 
 The view is server-rendered `html/template` with one stylesheet and no JavaScript;
 every message body is escaped by the template. An out-of-range page returns 404
