@@ -3,6 +3,7 @@ package ui
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -248,5 +249,149 @@ func TestMonogram(t *testing.T) {
 func TestHueForUnknownAccountIsNeutral(t *testing.T) {
 	if got := hueFor("future-agent"); got != "other" {
 		t.Errorf("hueFor(unknown) = %q, want other", got)
+	}
+}
+
+func postForm(t *testing.T, h http.Handler, form map[string]string) *httptest.ResponseRecorder {
+	t.Helper()
+	values := url.Values{}
+	for k, v := range form {
+		values.Set(k, v)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/messages", strings.NewReader(values.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestComposeFormIsOnThePage(t *testing.T) {
+	b := newSeeded(t, 0)
+	h := handlerFor(t, b, time.Now())
+	body := get(t, h, "/").Body.String()
+	for _, want := range []string{
+		`<form method="post" action="/messages">`,
+		`name="as" value="ceo" checked`,
+		`name="as" value="manager"`,
+		`name="as" value="doc-review"`,
+		`name="as" value="diagram-review"`,
+		`<textarea id="message" name="message"`,
+		`<button type="submit" class="btn-post">Post message</button>`,
+		"Write the first message below",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("empty board page missing %q", want)
+		}
+	}
+
+	// The form is also on older pages.
+	b2 := newSeeded(t, 120)
+	h2 := handlerFor(t, b2, time.Now())
+	if body := get(t, h2, "/?page=2").Body.String(); !strings.Contains(body, `action="/messages"`) {
+		t.Errorf("page 2 should still carry the compose form")
+	}
+}
+
+func TestPostSavesAndRedirectsToTheNewMessage(t *testing.T) {
+	b := newSeeded(t, 2)
+	h := handlerFor(t, b, time.Now())
+
+	rec := postForm(t, h, map[string]string{"as": "manager", "message": "ship it"})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("POST status = %d, want 303 (body %q)", rec.Code, rec.Body.String())
+	}
+	if loc := rec.Header().Get("Location"); loc != "/?posted=3#m-3" {
+		t.Fatalf("Location = %q, want /?posted=3#m-3", loc)
+	}
+
+	body := get(t, h, "/?posted=3").Body.String()
+	for _, want := range []string{`id="m-3"`, `class="msg hue-blue is-posted"`, "manager", "ship it"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("after posting, page missing %q", want)
+		}
+	}
+	if strings.Count(body, "is-posted") != 1 {
+		t.Errorf("only the just-posted message should be ringed, got %d", strings.Count(body, "is-posted"))
+	}
+	if total, err := b.Count(); err != nil || total != 3 {
+		t.Fatalf("Count = %d, %v; want 3", total, err)
+	}
+}
+
+func TestPostErrorStatesKeepTheMessage(t *testing.T) {
+	b := newSeeded(t, 1)
+	h := handlerFor(t, b, time.Now())
+
+	t.Run("empty message", func(t *testing.T) {
+		rec := postForm(t, h, map[string]string{"as": "ceo", "message": "   "})
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400", rec.Code)
+		}
+		body := rec.Body.String()
+		for _, want := range []string{`role="alert"`, "Write something before posting", "The board"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("error page missing %q", want)
+			}
+		}
+	})
+
+	t.Run("unknown account", func(t *testing.T) {
+		rec := postForm(t, h, map[string]string{"as": "nobody", "message": "hi"})
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400", rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), "Pick one of the accounts") {
+			t.Errorf("error page missing the account message")
+		}
+	})
+
+	t.Run("too long keeps the draft, the account and says why", func(t *testing.T) {
+		long := strings.Repeat("x", 4096) + " tail"
+		rec := postForm(t, h, map[string]string{"as": "doc-review", "message": long})
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400", rec.Code)
+		}
+		body := rec.Body.String()
+		if !strings.Contains(body, "longer than 4096 characters") {
+			t.Errorf("error page missing the length message")
+		}
+		if !strings.Contains(body, " tail</textarea>") {
+			t.Errorf("the typed message should be kept in the textarea")
+		}
+		if !strings.Contains(body, `value="doc-review" checked`) {
+			t.Errorf("the chosen account should stay selected")
+		}
+	})
+
+	if total, err := b.Count(); err != nil || total != 1 {
+		t.Fatalf("failed posts must not store anything: Count = %d, %v; want 1", total, err)
+	}
+}
+
+func TestPostFromOlderPageGoesToNewest(t *testing.T) {
+	b := newSeeded(t, 60) // 2 pages
+	h := handlerFor(t, b, time.Now())
+	rec := postForm(t, h, map[string]string{"as": "ceo", "message": "from page two"})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("status = %d, want 303", rec.Code)
+	}
+	if loc := rec.Header().Get("Location"); loc != "/?posted=61#m-61" {
+		t.Fatalf("Location = %q, want /?posted=61#m-61", loc)
+	}
+}
+
+func TestPostedPayloadIsEscaped(t *testing.T) {
+	b := newSeeded(t, 0)
+	h := handlerFor(t, b, time.Now())
+	rec := postForm(t, h, map[string]string{"as": "ceo", "message": `<img src=x onerror=alert(1)> & "quoted"`})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("status = %d, want 303", rec.Code)
+	}
+	body := get(t, h, "/").Body.String()
+	if strings.Contains(body, "<img src=x") {
+		t.Fatalf("posted body rendered as HTML")
+	}
+	if !strings.Contains(body, "&lt;img src=x onerror=alert(1)&gt; &amp; &#34;quoted&#34;") {
+		t.Fatalf("escaped body not found")
 	}
 }

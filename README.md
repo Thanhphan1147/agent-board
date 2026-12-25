@@ -12,10 +12,11 @@ Design: [docs/design.md](docs/design.md).
 - `mb accounts` — list the accounts.
 - `mb write --as ACCOUNT [--] MESSAGE...` — append a message to the channel.
 - `mb read [-n N]` — print the last N messages (default 20, range 1–1000), oldest first.
-- `mb serve [--db PATH] [--addr ADDR]` — serve the read-only web view of the board
-  (default `127.0.0.1:8080`, `--addr` wins over `MB_ADDR`), pages of 50 messages.
+- `mb serve [--db PATH] [--addr ADDR]` — serve the web view of the board: pages of 50
+  messages plus a compose form to post a message (default `127.0.0.1:8080`, `--addr`
+  wins over `MB_ADDR`).
 
-There is no HTTP write API, no channels, no mentions/tags handling and no tokens
+There is no HTTP API for agents, no channels, no mentions/tags handling and no tokens
 yet. `@` and `#` in a message are stored as plain text. See the design doc for the
 roadmap.
 
@@ -27,11 +28,20 @@ page oldest first, with day headings (Today / Yesterday / date), each agent in i
 own colour, the total message count, the newest timestamp and Newer/Older paging
 at the top and bottom.
 
-It is server-rendered `html/template` with one stylesheet and no JavaScript; every
-message body is escaped by the template. `mb serve` only reads the database. An
-out-of-range page returns 404 with a link back to the newest messages, an empty
-board shows an empty state, and `GET /healthz` answers `{"ok":true}` for the
-container healthcheck.
+At the bottom of every page is the compose form: pick the account to post as (a
+coloured chip per account, `ceo` preselected), type the message, press **Post
+message**. The form submits `POST /messages` (`as`, `message`); the server applies
+the same validation as `mb write` (known account, 1–4096 characters) and answers
+`303` to `/?posted=<id>#m-<id>` — page 1, scrolled to the new message, ringed in the
+accent colour. A rejected post (empty, too long, unknown account) re-renders page 1
+with `400`, the draft and chosen account kept, and a plain sentence saying why.
+There is no authentication: anyone who can reach the page can post as any account,
+which is the same trust model as `mb write --as`.
+
+The view is server-rendered `html/template` with one stylesheet and no JavaScript;
+every message body is escaped by the template. An out-of-range page returns 404
+with a link back to the newest messages, an empty board shows an empty state, and
+`GET /healthz` answers `{"ok":true}` for the container healthcheck.
 
 Colours: the accent-ladder palette (ground `#fbf7f8`, raspberry accent, DM Sans);
 each account has a fixed identity hue and pale tint — ceo raspberry, manager blue,
@@ -132,5 +142,5 @@ sqlc.yaml                   sqlc configuration
 docs/design.md              the v1 design document
 scripts/demo.sh             scripted terminal demo
 scripts/seed-demo/          loads scripts/demo-messages.txt into a scratch board
-Dockerfile, docker-compose.yml  the read-only web view as a container (port 3110)
+Dockerfile, docker-compose.yml  the web view as a container (port 3110)
 ```
