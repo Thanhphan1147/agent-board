@@ -51,6 +51,8 @@ var (
 	ErrMessageTooLong = fmt.Errorf("message exceeds %d characters", MaxMessageChars)
 	// ErrBadLimit means a read limit is outside 1..MaxReadLimit.
 	ErrBadLimit = fmt.Errorf("limit must be between 1 and %d", MaxReadLimit)
+	// ErrBadPage means a page number is below 1.
+	ErrBadPage = errors.New("page must be 1 or greater")
 )
 
 // schemaSQL is the schema file sqlc also reads, embedded so `mb init` applies
@@ -269,6 +271,73 @@ func (b *Board) Post(sender, body string) (Message, error) {
 		return Message{}, err
 	}
 	return Message{ID: row.ID, Sender: row.SenderID, Body: row.Body, CreatedAt: now}, nil
+}
+
+// Page returns one page of the feed, oldest first within the page, and the
+// total number of messages. Page 1 holds the newest perPage messages; higher
+// page numbers walk back in time.
+func (b *Board) Page(page, perPage int) ([]Message, int, error) {
+	if page < 1 {
+		return nil, 0, ErrBadPage
+	}
+	if perPage < 1 || perPage > MaxReadLimit {
+		return nil, 0, ErrBadLimit
+	}
+	ctx := context.Background()
+	total, err := b.q.CountMessages(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	rows, err := b.q.MessagesPage(ctx, boarddb.MessagesPageParams{
+		Limit:  int64(perPage),
+		Offset: int64(page-1) * int64(perPage),
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	out := make([]Message, 0, len(rows))
+	for i := len(rows) - 1; i >= 0; i-- {
+		m, err := messageFromRow(rows[i])
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, m)
+	}
+	return out, int(total), nil
+}
+
+// Count returns the total number of messages on the board.
+func (b *Board) Count() (int, error) {
+	n, err := b.q.CountMessages(context.Background())
+	if err != nil {
+		return 0, err
+	}
+	return int(n), nil
+}
+
+// LatestAt returns the timestamp of the newest message, and false when the
+// board is empty.
+func (b *Board) LatestAt() (time.Time, bool, error) {
+	created, err := b.q.LatestMessageTime(context.Background())
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	t, err := time.Parse(timeLayout, created)
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("newest message has an invalid timestamp %q: %w", created, err)
+	}
+	return t, true, nil
+}
+
+func messageFromRow(r boarddb.Message) (Message, error) {
+	created, err := time.Parse(timeLayout, r.CreatedAt)
+	if err != nil {
+		return Message{}, fmt.Errorf("message %d has an invalid timestamp %q: %w", r.ID, r.CreatedAt, err)
+	}
+	return Message{ID: r.ID, Sender: r.SenderID, Body: r.Body, CreatedAt: created}, nil
 }
 
 // Last returns the last n messages, oldest first.

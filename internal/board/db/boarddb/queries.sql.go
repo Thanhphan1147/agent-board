@@ -47,6 +47,17 @@ func (q *Queries) Accounts(ctx context.Context) ([]string, error) {
 	return items, nil
 }
 
+const countMessages = `-- name: CountMessages :one
+SELECT count(*) FROM messages
+`
+
+func (q *Queries) CountMessages(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countMessages)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createMessage = `-- name: CreateMessage :one
 INSERT INTO messages (sender_id, body, created_at)
 VALUES (?, ?, ?)
@@ -80,6 +91,58 @@ LIMIT ?
 
 func (q *Queries) LastMessages(ctx context.Context, limit int64) ([]Message, error) {
 	rows, err := q.db.QueryContext(ctx, lastMessages, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Message
+	for rows.Next() {
+		var i Message
+		if err := rows.Scan(
+			&i.ID,
+			&i.SenderID,
+			&i.Body,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const latestMessageTime = `-- name: LatestMessageTime :one
+SELECT created_at FROM messages ORDER BY id DESC LIMIT 1
+`
+
+func (q *Queries) LatestMessageTime(ctx context.Context) (string, error) {
+	row := q.db.QueryRowContext(ctx, latestMessageTime)
+	var created_at string
+	err := row.Scan(&created_at)
+	return created_at, err
+}
+
+const messagesPage = `-- name: MessagesPage :many
+SELECT id, sender_id, body, created_at
+FROM messages
+ORDER BY id DESC
+LIMIT ? OFFSET ?
+`
+
+type MessagesPageParams struct {
+	Limit  int64
+	Offset int64
+}
+
+// One page of the feed, newest first: offset counts back from the newest message.
+func (q *Queries) MessagesPage(ctx context.Context, arg MessagesPageParams) ([]Message, error) {
+	rows, err := q.db.QueryContext(ctx, messagesPage, arg.Limit, arg.Offset)
 	if err != nil {
 		return nil, err
 	}

@@ -5,3 +5,4 @@
 *.db-shm
 *.log
 .DS_Store
+.taste-skill/

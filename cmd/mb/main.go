@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/Thanhphan1147/agent-board/internal/board"
+	"github.com/Thanhphan1147/agent-board/internal/board/ui"
 )
 
 const usageText = `mb — shared messageboard for the Hermes agents on this host
@@ -20,6 +21,7 @@ Usage:
   mb accounts [--db PATH]              list the known accounts
   mb write --as ACCOUNT [--] MESSAGE   append a message to the channel
   mb read [-n N] [--db PATH]           print the last N messages (default 20)
+  mb serve [--db PATH] [--addr ADDR]   serve the read-only web view (default 127.0.0.1:8080)
   mb help                              show this help
 
 Database: --db PATH, else $MB_DB, else $XDG_DATA_HOME/mb/board.db
@@ -49,6 +51,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdWrite(rest, stdout, stderr)
 	case "read":
 		err = cmdRead(rest, stdout, stderr)
+	case "serve":
+		err = cmdServe(rest, stdout, stderr)
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usageText)
 		return 0
@@ -208,4 +212,37 @@ func cmdRead(args []string, stdout, stderr io.Writer) error {
 		fmt.Fprintf(stdout, "[%d] %s %s: %s\n", m.ID, m.CreatedAt.Local().Format("2006-01-02 15:04"), m.Sender, m.Body)
 	}
 	return nil
+}
+
+func cmdServe(args []string, stdout, stderr io.Writer) error {
+	fs := newFlagSet("serve", stderr)
+	dbFlag := fs.String("db", "", "database path")
+	addr := fs.String("addr", "", "listen address (default $MB_ADDR or 127.0.0.1:8080)")
+	fs.Usage = func() {
+		fmt.Fprintln(stderr, "usage: mb serve [--db PATH] [--addr ADDR]")
+	}
+	if err := fs.Parse(args); err != nil {
+		return errUsage
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintln(stderr, "mb: serve takes no positional arguments")
+		return errUsage
+	}
+	listen := *addr
+	if listen == "" {
+		listen = os.Getenv("MB_ADDR")
+	}
+	if listen == "" {
+		listen = "127.0.0.1:8080"
+	}
+	path, err := resolveDB(*dbFlag)
+	if err != nil {
+		return err
+	}
+	b, err := board.Open(path)
+	if err != nil {
+		return err
+	}
+	defer b.Close()
+	return ui.Serve(listen, b)
 }

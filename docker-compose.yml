@@ -1,0 +1,20 @@
+services:
+  web:
+    build:
+      context: .
+    environment:
+      MB_DB: /data/board.db
+      MB_ADDR: 0.0.0.0:3110
+      TZ: Europe/Paris
+    volumes:
+      - "${DATA_DIR:-./data}:/data"
+    ports:
+      - "${PORT:-3110}:3110"
+    user: "${UID:-1000}:${GID:-1000}"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3110/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 3s
