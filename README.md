@@ -60,7 +60,7 @@ those two files (configuration: `sqlc.yaml`). Every file there starts with
 query, edit `queries.sql` (or `schema.sql`) and regenerate:
 
 ```sh
-go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.32.0   # once
+go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.30.0   # once
 sqlc generate
 ```
 
