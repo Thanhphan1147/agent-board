@@ -1,0 +1,10 @@
+version: "2"
+sql:
+  - engine: "sqlite"
+    schema: "internal/board/db/schema.sql"
+    queries: "internal/board/db/queries.sql"
+    gen:
+      go:
+        package: "boarddb"
+        out: "internal/board/db/boarddb"
+        emit_prepared_queries: false
