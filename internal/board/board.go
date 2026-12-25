@@ -1,9 +1,16 @@
 // Package board is the storage layer of the agent messageboard: a single
 // SQLite file holding accounts and one global, append-only channel.
+//
+// All SQL lives in internal/board/db/schema.sql and db/queries.sql; the Go
+// code that runs it is generated into internal/board/db/boarddb by sqlc (see
+// sqlc.yaml at the repository root). Do not edit the generated package by
+// hand — change the .sql files and run `sqlc generate`.
 package board
 
 import (
+	"context"
 	"database/sql"
+	_ "embed"
 	"errors"
 	"fmt"
 	"net/url"
@@ -13,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Thanhphan1147/agent-board/internal/board/db/boarddb"
 	_ "modernc.org/sqlite"
 )
 
@@ -45,21 +53,21 @@ var (
 	ErrBadLimit = fmt.Errorf("limit must be between 1 and %d", MaxReadLimit)
 )
 
-const schema = `
-CREATE TABLE IF NOT EXISTS accounts (
-  id         TEXT PRIMARY KEY,
-  created_at TEXT NOT NULL
-);
+// schemaSQL is the schema file sqlc also reads, embedded so `mb init` applies
+// exactly the schema the generated queries were checked against.
+//
+//go:embed db/schema.sql
+var schemaSQL string
 
-CREATE TABLE IF NOT EXISTS messages (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  sender_id  TEXT NOT NULL REFERENCES accounts(id),
-  body       TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_messages_sender ON messages(sender_id, id);
-`
+// sqlc's SQLite analyzer cannot see SQLite's internal sqlite_master table, so
+// these two inspection queries live here rather than in db/queries.sql. They
+// take no parameters.
+const (
+	boardTableCountSQL = `SELECT count(*) FROM sqlite_master
+WHERE type = 'table' AND name IN ('accounts', 'messages')`
+	anyTableCountSQL = `SELECT count(*) FROM sqlite_master
+WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`
+)
 
 // Message is one entry of the channel.
 type Message struct {
@@ -72,6 +80,7 @@ type Message struct {
 // Board is an open messageboard database.
 type Board struct {
 	db   *sql.DB
+	q    *boarddb.Queries
 	path string
 }
 
@@ -115,16 +124,8 @@ func openDB(path string) (*sql.DB, error) {
 }
 
 func isInitialized(db *sql.DB) (bool, error) {
-	rows, err := db.Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('accounts', 'messages')`)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	n := 0
-	for rows.Next() {
-		n++
-	}
-	if err := rows.Err(); err != nil {
+	var n int
+	if err := db.QueryRow(boardTableCountSQL).Scan(&n); err != nil {
 		return false, err
 	}
 	return n == 2, nil
@@ -132,7 +133,7 @@ func isInitialized(db *sql.DB) (bool, error) {
 
 func hasAnyTable(db *sql.DB) (bool, error) {
 	var n int
-	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`).Scan(&n); err != nil {
+	if err := db.QueryRow(anyTableCountSQL).Scan(&n); err != nil {
 		return false, err
 	}
 	return n > 0, nil
@@ -176,14 +177,16 @@ func Init(path string) (*Board, error) {
 		}
 	}
 
-	if _, err := db.Exec(schema); err != nil {
+	if _, err := db.Exec(schemaSQL); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("cannot apply schema: %w", err)
 	}
 
+	ctx := context.Background()
+	q := boarddb.New(db)
 	now := time.Now().UTC().Format(timeLayout)
 	for _, account := range SeedAccounts {
-		if _, err := db.Exec(`INSERT OR IGNORE INTO accounts(id, created_at) VALUES (?, ?)`, account, now); err != nil {
+		if err := q.SeedAccount(ctx, boarddb.SeedAccountParams{ID: account, CreatedAt: now}); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("cannot seed account %q: %w", account, err)
 		}
@@ -196,7 +199,7 @@ func Init(path string) (*Board, error) {
 		}
 	}
 
-	return &Board{db: db, path: path}, nil
+	return &Board{db: db, q: q, path: path}, nil
 }
 
 // Open opens an existing, initialized database. It never creates anything.
@@ -220,7 +223,7 @@ func Open(path string) (*Board, error) {
 		db.Close()
 		return nil, fmt.Errorf("%w: %s", ErrNotBoard, path)
 	}
-	return &Board{db: db, path: path}, nil
+	return &Board{db: db, q: boarddb.New(db), path: path}, nil
 }
 
 // Path is the database file path this board was opened from.
@@ -231,33 +234,21 @@ func (b *Board) Close() error { return b.db.Close() }
 
 // Accounts lists the known accounts in seed order.
 func (b *Board) Accounts() ([]string, error) {
-	rows, err := b.db.Query(`SELECT id FROM accounts ORDER BY rowid`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out = append(out, id)
-	}
-	return out, rows.Err()
+	return b.q.Accounts(context.Background())
 }
 
 // Post appends a message from sender to the channel and returns it with its
 // assigned id and timestamp. The body is trimmed; empty and oversize bodies are
 // rejected. The body is stored verbatim otherwise.
 func (b *Board) Post(sender, body string) (Message, error) {
-	var exists int
-	err := b.db.QueryRow(`SELECT 1 FROM accounts WHERE id = ?`, sender).Scan(&exists)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Message{}, fmt.Errorf("%w: %q", ErrUnknownAccount, sender)
-	}
+	ctx := context.Background()
+
+	n, err := b.q.AccountExists(ctx, sender)
 	if err != nil {
 		return Message{}, err
+	}
+	if n == 0 {
+		return Message{}, fmt.Errorf("%w: %q", ErrUnknownAccount, sender)
 	}
 
 	body = strings.TrimSpace(body)
@@ -269,16 +260,15 @@ func (b *Board) Post(sender, body string) (Message, error) {
 	}
 
 	now := time.Now().UTC()
-	res, err := b.db.Exec(`INSERT INTO messages(sender_id, body, created_at) VALUES (?, ?, ?)`,
-		sender, body, now.Format(timeLayout))
+	row, err := b.q.CreateMessage(ctx, boarddb.CreateMessageParams{
+		SenderID:  sender,
+		Body:      body,
+		CreatedAt: now.Format(timeLayout),
+	})
 	if err != nil {
 		return Message{}, err
 	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return Message{}, err
-	}
-	return Message{ID: id, Sender: sender, Body: body, CreatedAt: now}, nil
+	return Message{ID: row.ID, Sender: row.SenderID, Body: row.Body, CreatedAt: now}, nil
 }
 
 // Last returns the last n messages, oldest first.
@@ -286,32 +276,19 @@ func (b *Board) Last(n int) ([]Message, error) {
 	if n < 1 || n > MaxReadLimit {
 		return nil, ErrBadLimit
 	}
-	rows, err := b.db.Query(`SELECT id, sender_id, body, created_at FROM messages ORDER BY id DESC LIMIT ?`, n)
+	rows, err := b.q.LastMessages(context.Background(), int64(n))
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 
-	var desc []Message
-	for rows.Next() {
-		var m Message
-		var created string
-		if err := rows.Scan(&m.ID, &m.Sender, &m.Body, &created); err != nil {
-			return nil, err
-		}
-		t, err := time.Parse(timeLayout, created)
+	out := make([]Message, 0, len(rows))
+	for i := len(rows) - 1; i >= 0; i-- {
+		r := rows[i]
+		created, err := time.Parse(timeLayout, r.CreatedAt)
 		if err != nil {
-			return nil, fmt.Errorf("message %d has an invalid timestamp %q: %w", m.ID, created, err)
+			return nil, fmt.Errorf("message %d has an invalid timestamp %q: %w", r.ID, r.CreatedAt, err)
 		}
-		m.CreatedAt = t
-		desc = append(desc, m)
+		out = append(out, Message{ID: r.ID, Sender: r.SenderID, Body: r.Body, CreatedAt: created})
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	for i, j := 0, len(desc)-1; i < j; i, j = i+1, j-1 {
-		desc[i], desc[j] = desc[j], desc[i]
-	}
-	return desc, nil
+	return out, nil
 }

@@ -17,6 +17,12 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Install sqlc
+        run: go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.32.0
+
+      - name: Check generated code is up to date
+        run: sqlc diff
+
       - name: Vet
         run: go vet ./...
 

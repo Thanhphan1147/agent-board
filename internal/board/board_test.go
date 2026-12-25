@@ -141,6 +141,26 @@ func TestPostStoresVerbatimExceptTrimming(t *testing.T) {
 	}
 }
 
+func TestPostStoresSQLPayloadAsText(t *testing.T) {
+	b := newBoard(t)
+	payload := `'); DROP TABLE messages; --`
+	m, err := b.Post("ceo", payload)
+	if err != nil {
+		t.Fatalf("Post: %v", err)
+	}
+	got, err := b.Last(1)
+	if err != nil {
+		t.Fatalf("Last: %v", err)
+	}
+	if len(got) != 1 || got[0].Body != payload || got[0].ID != m.ID {
+		t.Fatalf("Last = %+v, want the payload stored verbatim", got)
+	}
+	// The table still exists and still holds the message.
+	if _, err := b.Post("ceo", "still works"); err != nil {
+		t.Fatalf("Post after payload: %v", err)
+	}
+}
+
 func TestPostRejectsBadInput(t *testing.T) {
 	b := newBoard(t)
 
