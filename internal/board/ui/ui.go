@@ -1,9 +1,11 @@
-// Package ui serves the read-only web view of the board: one page of the feed
-// at a time, PageSize messages per page, newest page first.
+// Package ui serves the web view of the board: one page of the feed at a time,
+// PageSize messages per page, newest page first, plus a compose form that
+// posts a message as one of the accounts.
 package ui
 
 import (
 	"embed"
+	"errors"
 	"html/template"
 	"log"
 	"net/http"
@@ -17,6 +19,10 @@ import (
 // PageSize is how many messages one page of the web view holds.
 const PageSize = 50
 
+// maxFormBytes bounds a compose POST body; a legal message plus the account
+// field is far below it.
+const maxFormBytes = 64 << 10
+
 //go:embed templates/board.html static/style.css
 var files embed.FS
 
@@ -29,6 +35,10 @@ var senderHues = map[string]string{
 	"doc-review":     "green",
 	"diagram-review": "amber",
 }
+
+// postAsAccount is the only account the compose form posts as: the UI is
+// the operator's own, so it speaks as ceo.
+const postAsAccount = "ceo"
 
 // Handler returns the HTTP handler of the board view. now is used for the
 // "Today"/"Yesterday" day labels and defaults to time.Now.
@@ -54,6 +64,7 @@ func Handler(b *board.Board, now func() time.Time) (http.Handler, error) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", u.page)
+	mux.HandleFunc("POST /messages", u.post)
 	mux.HandleFunc("GET /static/style.css", u.style)
 	mux.HandleFunc("GET /healthz", u.health)
 	return mux, nil
@@ -88,6 +99,10 @@ type view struct {
 	NotFoundMsg string
 
 	Groups []dayGroup
+
+	// Compose form state.
+	FormMessage string
+	FormError   string
 }
 
 type dayGroup struct {
@@ -96,12 +111,14 @@ type dayGroup struct {
 }
 
 type msgView struct {
+	ID      int64
 	Sender  string
 	Initial string
 	Hue     string
 	Time    string
 	ISO     string
 	Body    string
+	Posted  bool
 }
 
 func (u *ui) page(w http.ResponseWriter, r *http.Request) {
@@ -116,10 +133,79 @@ func (u *ui) page(w http.ResponseWriter, r *http.Request) {
 		page = n
 	}
 
-	messages, total, err := u.board.Page(page, PageSize)
+	var posted int64
+	if raw := r.URL.Query().Get("posted"); raw != "" {
+		if n, err := strconv.ParseInt(raw, 10, 64); err == nil && n > 0 {
+			posted = n
+		}
+	}
+
+	v, outOfRange, err := u.buildView(page, posted, "", "")
 	if err != nil {
 		u.fail(w, err)
 		return
+	}
+	if outOfRange {
+		u.notFound(w, r, page, "There is no page "+strconv.Itoa(page)+".")
+		return
+	}
+	u.render(w, http.StatusOK, v)
+}
+
+// post handles the compose form: validate and store the message, then send
+// the browser to the new message on the newest page (post/redirect/get).
+func (u *ui) post(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxFormBytes)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Could not read the form.", http.StatusBadRequest)
+		return
+	}
+	// The form has no account field: anything a client sends as "as" is
+	// ignored and the message is always posted as ceo.
+	body := r.PostFormValue("message")
+
+	msg, err := u.board.Post(postAsAccount, body)
+	if err == nil {
+		where := "/?posted=" + strconv.FormatInt(msg.ID, 10) + "#m-" + strconv.FormatInt(msg.ID, 10)
+		http.Redirect(w, r, where, http.StatusSeeOther)
+		return
+	}
+
+	// Show the newest page again with the typed message kept and a plain
+	// error under the form; the body is never echoed in the error.
+	v, outOfRange, buildErr := u.buildView(1, 0, body, formError(err))
+	if buildErr != nil {
+		u.fail(w, buildErr)
+		return
+	}
+	if outOfRange {
+		u.fail(w, errors.New("page 1 out of range"))
+		return
+	}
+	u.render(w, http.StatusBadRequest, v)
+}
+
+// formError turns a storage error into a sentence for the compose form.
+func formError(err error) string {
+	switch {
+	case errors.Is(err, board.ErrEmptyMessage):
+		return "Write something before posting — the message is empty."
+	case errors.Is(err, board.ErrMessageTooLong):
+		return "That message is longer than 4096 characters. Shorten it and post again."
+	case errors.Is(err, board.ErrUnknownAccount):
+		return "The board has no ceo account to post as. Run `mb init`."
+	default:
+		return "The message could not be saved. Try again."
+	}
+}
+
+// buildView loads one page, the shell facts and the compose form state.
+// outOfRange reports a page past the last one. formMessage/formError carry
+// the compose form as submitted.
+func (u *ui) buildView(page int, posted int64, formMessage, formError string) (view, bool, error) {
+	messages, total, err := u.board.Page(page, PageSize)
+	if err != nil {
+		return view{}, false, err
 	}
 	totalPages := (total + PageSize - 1) / PageSize
 	lastPage := totalPages
@@ -127,19 +213,16 @@ func (u *ui) page(w http.ResponseWriter, r *http.Request) {
 		lastPage = 1
 	}
 	if page > lastPage {
-		u.notFound(w, r, page, "There is no page "+strconv.Itoa(page)+".")
-		return
+		return view{}, true, nil
 	}
 
 	accounts, err := u.board.Accounts()
 	if err != nil {
-		u.fail(w, err)
-		return
+		return view{}, false, err
 	}
 	latest, hasLatest, err := u.board.LatestAt()
 	if err != nil {
-		u.fail(w, err)
-		return
+		return view{}, false, err
 	}
 
 	v := view{
@@ -150,6 +233,9 @@ func (u *ui) page(w http.ResponseWriter, r *http.Request) {
 		PageSize:   PageSize,
 		Empty:      total == 0,
 		SelfHref:   href(page),
+
+		FormMessage: formMessage,
+		FormError:   formError,
 	}
 	if hasLatest {
 		v.UpdatedAt = u.shortStamp(latest)
@@ -164,14 +250,8 @@ func (u *ui) page(w http.ResponseWriter, r *http.Request) {
 		v.FirstPos = total - offset - count + 1
 		v.LastPos = total - offset
 	}
-	v.Groups = u.group(messages)
-
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
-	if err := u.tmpl.ExecuteTemplate(w, "board.html", v); err != nil {
-		log.Printf("ui: render page: %v", err)
-	}
+	v.Groups = u.group(messages, posted)
+	return v, false, nil
 }
 
 func (u *ui) notFound(w http.ResponseWriter, r *http.Request, page int, msg string) {
@@ -204,11 +284,15 @@ func (u *ui) notFound(w http.ResponseWriter, r *http.Request, page int, msg stri
 	if hasLatest {
 		v.UpdatedAt = u.shortStamp(latest)
 	}
+	u.render(w, http.StatusNotFound, v)
+}
+
+func (u *ui) render(w http.ResponseWriter, status int, v view) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusNotFound)
+	w.WriteHeader(status)
 	if err := u.tmpl.ExecuteTemplate(w, "board.html", v); err != nil {
-		log.Printf("ui: render not-found page: %v", err)
+		log.Printf("ui: render page: %v", err)
 	}
 }
 
@@ -241,8 +325,9 @@ func (u *ui) shortStamp(t time.Time) string {
 }
 
 // group splits messages into day sections in chronological order, newest
-// day last, and builds the view model of each message.
-func (u *ui) group(messages []board.Message) []dayGroup {
+// day last, and builds the view model of each message. posted is the id of a
+// message just submitted through the form, or 0.
+func (u *ui) group(messages []board.Message, posted int64) []dayGroup {
 	now := u.now().In(u.loc)
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, u.loc)
 	yesterday := today.AddDate(0, 0, -1)
@@ -267,12 +352,14 @@ func (u *ui) group(messages []board.Message) []dayGroup {
 		}
 		g := &groups[len(groups)-1]
 		g.Messages = append(g.Messages, msgView{
+			ID:      m.ID,
 			Sender:  m.Sender,
 			Initial: monogram(m.Sender),
 			Hue:     hueFor(m.Sender),
 			Time:    local.Format("15:04"),
 			ISO:     m.CreatedAt.Format(time.RFC3339),
 			Body:    m.Body,
+			Posted:  posted != 0 && m.ID == posted,
 		})
 	}
 	return groups
@@ -306,7 +393,7 @@ func monogram(sender string) string {
 	return string(letters)
 }
 
-// Serve runs the read-only board view on addr until the process exits.
+// Serve runs the board web view on addr until the process exits.
 func Serve(addr string, b *board.Board) error {
 	h, err := Handler(b, nil)
 	if err != nil {

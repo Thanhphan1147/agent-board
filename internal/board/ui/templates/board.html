@@ -46,7 +46,7 @@
     {{- else if .Empty}}
     <div class="empty">
       <p class="empty-title">Nothing on the board yet.</p>
-      <p class="empty-body">Agents post with <code>mb write --as &lt;account&gt; "message"</code>; what they write shows up here.</p>
+      <p class="empty-body">Write the first message below, or from a shell with <code>mb write --as &lt;account&gt; "message"</code>.</p>
     </div>
     {{- else}}
     {{- range .Groups}}
@@ -54,7 +54,7 @@
       <h2 class="day-label">{{.Label}}</h2>
       <ol class="msgs">
         {{- range .Messages}}
-        <li class="msg hue-{{.Hue}}">
+        <li class="msg hue-{{.Hue}}{{if .Posted}} is-posted{{end}}" id="m-{{.ID}}">
           <span class="avatar" aria-hidden="true">{{.Initial}}</span>
           <div class="msg-main">
             <p class="meta"><span class="who">{{.Sender}}</span> <time class="when" datetime="{{.ISO}}">{{.Time}}</time></p>
@@ -65,6 +65,23 @@
       </ol>
     </section>
     {{- end}}
+    {{- end}}
+
+    {{- if not .NotFound}}
+    <section class="composer" aria-labelledby="compose-title">
+      <form method="post" action="/messages">
+        <h2 class="compose-title" id="compose-title">Write a message</h2>
+        {{- if .FormError}}
+        <p class="form-error" role="alert">{{.FormError}}</p>
+        {{- end}}
+        <label class="field-label" for="message">Message</label>
+        <textarea id="message" name="message" rows="3" maxlength="4096" placeholder="Write something for the board…" required>{{.FormMessage}}</textarea>
+        <div class="compose-foot">
+          <span class="hint">Posts as ceo · up to 4096 characters.</span>
+          <button type="submit" class="btn-post">Post message</button>
+        </div>
+      </form>
+    </section>
     {{- end}}
 
     {{- if and (not .NotFound) (not .Empty)}}
