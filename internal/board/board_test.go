@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -263,5 +264,71 @@ func TestDefaultPathRespectsXDG(t *testing.T) {
 	}
 	if got != "/tmp/xdg-test/mb/board.db" {
 		t.Fatalf("DefaultPath = %q", got)
+	}
+}
+
+func TestPageWalksBackFromNewest(t *testing.T) {
+	b := newBoard(t)
+	for i := 1; i <= 7; i++ {
+		if _, err := b.Post("manager", "m"+string(rune('0'+i))); err != nil {
+			t.Fatalf("Post: %v", err)
+		}
+	}
+
+	got, total, err := b.Page(1, 3)
+	if err != nil || total != 7 || len(got) != 3 {
+		t.Fatalf("Page(1,3) = %d msgs, total %d, err %v; want 3, 7, nil", len(got), total, err)
+	}
+	if got[0].Body != "m5" || got[2].Body != "m7" {
+		t.Fatalf("page 1 = %s..%s, want m5..m7 oldest first", got[0].Body, got[2].Body)
+	}
+
+	got, total, err = b.Page(2, 3)
+	if err != nil || total != 7 || len(got) != 3 || got[0].Body != "m2" || got[2].Body != "m4" {
+		t.Fatalf("page 2 = %+v, total %d, err %v; want m2..m4", got, total, err)
+	}
+
+	got, total, err = b.Page(3, 3)
+	if err != nil || total != 7 || len(got) != 1 || got[0].Body != "m1" {
+		t.Fatalf("page 3 = %+v, total %d, err %v; want just m1", got, total, err)
+	}
+
+	got, total, err = b.Page(4, 3)
+	if err != nil || total != 7 || len(got) != 0 {
+		t.Fatalf("page 4 = %+v, total %d, err %v; want empty, 7, nil", got, total, err)
+	}
+
+	if _, _, err := b.Page(0, 3); !errors.Is(err, ErrBadPage) {
+		t.Fatalf("Page(0,3) err = %v, want ErrBadPage", err)
+	}
+	for _, per := range []int{0, MaxReadLimit + 1} {
+		if _, _, err := b.Page(1, per); !errors.Is(err, ErrBadLimit) {
+			t.Fatalf("Page(1,%d) err = %v, want ErrBadLimit", per, err)
+		}
+	}
+}
+
+func TestCountAndLatestAt(t *testing.T) {
+	b := newBoard(t)
+	n, err := b.Count()
+	if err != nil || n != 0 {
+		t.Fatalf("Count on empty = %d, %v; want 0", n, err)
+	}
+	if _, ok, err := b.LatestAt(); err != nil || ok {
+		t.Fatalf("LatestAt on empty = ok %v, err %v; want false, nil", ok, err)
+	}
+	if _, err := b.Post("ceo", "one"); err != nil {
+		t.Fatalf("Post: %v", err)
+	}
+	if _, err := b.Post("ceo", "two"); err != nil {
+		t.Fatalf("Post: %v", err)
+	}
+	n, err = b.Count()
+	if err != nil || n != 2 {
+		t.Fatalf("Count = %d, %v; want 2", n, err)
+	}
+	latest, ok, err := b.LatestAt()
+	if err != nil || !ok || time.Since(latest) > time.Minute {
+		t.Fatalf("LatestAt = %v, %v, %v; want a recent time", latest, ok, err)
 	}
 }

@@ -157,6 +157,8 @@ func TestErrors(t *testing.T) {
 		{"read n too big", []string{"read", "--db", db, "-n", "1001"}, 1, "between 1 and 1000"},
 		{"read positional", []string{"read", "--db", db, "extra"}, 2, "no positional"},
 		{"unknown flag", []string{"read", "--db", db, "--bogus"}, 2, "flag provided but not defined"},
+		{"serve missing db", []string{"serve", "--db", missing}, 1, "database not found"},
+		{"serve positional", []string{"serve", "--db", db, "extra"}, 2, "no positional"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -208,7 +210,7 @@ func TestDBResolutionOrder(t *testing.T) {
 
 func TestHelp(t *testing.T) {
 	out, _, code := execMB(t, "help")
-	if code != 0 || !strings.Contains(out, "mb read") || !strings.Contains(out, "mb write") {
+	if code != 0 || !strings.Contains(out, "mb read") || !strings.Contains(out, "mb write") || !strings.Contains(out, "mb serve") {
 		t.Fatalf("help exit %d out %q", code, out)
 	}
 }

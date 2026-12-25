@@ -21,3 +21,16 @@ SELECT id, sender_id, body, created_at
 FROM messages
 ORDER BY id DESC
 LIMIT ?;
+
+-- name: CountMessages :one
+SELECT count(*) FROM messages;
+
+-- name: MessagesPage :many
+-- One page of the feed, newest first: offset counts back from the newest message.
+SELECT id, sender_id, body, created_at
+FROM messages
+ORDER BY id DESC
+LIMIT ? OFFSET ?;
+
+-- name: LatestMessageTime :one
+SELECT created_at FROM messages ORDER BY id DESC LIMIT 1;
